@@ -1,0 +1,83 @@
+#include <windows.h>
+#include <string.h>
+
+static void CALLBACK afficherTimer(void *contexte, BOOLEAN enDirect)
+{
+    const ULONGLONG *debut = contexte;
+    unsigned long secondes = (unsigned long)((GetTickCount64() - *debut) / 1000);
+
+    char texte[48];
+
+    snprintf(texte, sizeof texte, "Temps ecoule : %02lu:%02lu",
+             secondes / 60, secondes % 60);
+
+    if (enDirect)
+    {
+        COORD position = {0, 1};
+        DWORD ecrits;
+
+        WriteConsoleOutputCharacterA(GetStdHandle(STD_OUTPUT_HANDLE),
+                                     texte, (DWORD)strlen(texte),
+                                     position, &ecrits);
+    }
+    else
+    {
+        puts(texte);
+    }
+}
+
+void jouerPartie(int casesAMasquer)
+{
+    int grille[TAILLE][TAILLE];
+    int joueur[TAILLE][TAILLE];
+    int gagne;
+
+    preparerPartie(grille, casesAMasquer);
+    copierGrille(grille, joueur);
+
+    ULONGLONG debut = GetTickCount64();
+    HANDLE timer = NULL;
+
+    BOOL actif = CreateTimerQueueTimer(&timer, NULL, afficherTimer,
+                                       &debut, 1000, 1000,
+                                       WT_EXECUTEDEFAULT);
+
+    do
+    {
+        effacerEcran();
+
+        printf("================ PARTIE EN COURS ================\n");
+
+        afficherTimer(&debut, FALSE);
+        afficherGrille(joueur);
+
+        const char *message = remplirGrilleJoueur(joueur, grille);
+
+        printf("%s\n", message);
+
+        gagne = grilleComplete(joueur);
+
+    } while (!gagne && saisir_entier(
+        "Continuer ? (1 = oui, 0 = non) : ", 0, 1));
+
+    if (actif)
+        DeleteTimerQueueTimer(NULL, timer, INVALID_HANDLE_VALUE);
+
+    effacerEcran();
+
+    if (gagne)
+    {
+        printf("================ PARTIE TERMINEE ================\n");
+
+        afficherGrille(joueur);
+
+        printf("BRAVO ! Vous avez resolu le Sudoku !\n");
+    }
+    else
+    {
+        printf("Partie interrompue. Retour au menu principal.\n");
+    }
+
+    afficherTimer(&debut, FALSE);
+    attendreEntree();
+}
