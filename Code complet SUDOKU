@@ -1,0 +1,651 @@
+/*
+ * ============================================================================
+ *  SUDOKU-EILCO - Projet sudoku en langage C
+ *
+ *  Compilation :  gcc -Wall -Wextra -o sudoku sudoku.c
+ * ============================================================================
+ */
+
+/* GUIDE DE LECTURE : commencez par main (tout en bas), puis gererNavigation,
+ * puis jouerPartie. Les autres fonctions sont des outils appeles par celles-ci.
+ * Deux tableaux 9x9 sont utilises partout, avec 0 pour une case vide :
+ *   grille = la grille de depart (on ne la modifie pas pendant la partie)
+ *   joueur = la copie dans laquelle le joueur ecrit
+ * Les indices C vont de 0 a 8, alors que le joueur tape de 1 a 9.
+ * #include donne acces aux fonctions de la bibliotheque : stdio (printf, scanf,
+ * fichiers), stdlib (rand, system, exit), string (memcpy, strstr), time (time). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+/* #define cree un nom pour une valeur : on la change a un seul endroit. */
+#define TAILLE 9
+#define CASES_VIDES_FACILE 30
+#define CASES_VIDES_MOYEN  45
+#define FICHIER_SAUVEGARDE "sudoku.txt"
+
+/* La grille complete et correcte. const : le programme ne peut pas la modifier.
+ * Toutes les parties sont fabriquees en effacant des cases de cette grille. */
+static const int SOLUTION[TAILLE][TAILLE] = {
+    {3, 2, 9, 1, 7, 8, 6, 5, 4},
+    {6, 1, 5, 2, 9, 4, 7, 8, 3},
+    {4, 7, 8, 3, 5, 6, 2, 9, 1},
+    {9, 5, 7, 4, 3, 2, 8, 1, 6},
+    {1, 8, 4, 7, 6, 5, 9, 3, 2},
+    {2, 3, 6, 8, 1, 9, 5, 4, 7},
+    {7, 4, 2, 5, 8, 1, 3, 6, 9},
+    {8, 9, 3, 6, 4, 7, 1, 2, 5},
+    {5, 6, 1, 9, 2, 3, 4, 7, 8}
+};
+
+/* Codes renvoyes par verifierPlacement */
+#define PLACEMENT_OK      0
+#define CONFLIT_LIGNE     1
+#define CONFLIT_COLONNE   2
+#define CONFLIT_BLOC      3
+
+/* ========================================================================== */
+/*  1. PAGES : effacer l'ecran et attendre (PARTIE 2)                          */
+/* ========================================================================== */
+
+/* Vide la console pour donner l'impression de changer de page.
+ * #ifdef _WIN32 : le compilateur garde "cls" sous Windows, "clear" ailleurs. */
+void effacerEcran(void)
+{
+    int retour;     /* on range le resultat de system pour eviter un warning */
+
+#ifdef _WIN32
+    retour = system("cls");
+#else
+    retour = system("clear");
+#endif
+    (void)retour;
+}
+
+/* Met le programme en pause pour laisser le temps de lire le message. */
+void attendreEntree(void)
+{
+    printf("\nAppuyez sur Entree pour continuer...");
+    getchar();
+}
+
+/* ========================================================================== */
+/*  2. CONTROLE DE SAISIE (controle_saisie.c)                                  */
+/* ========================================================================== */
+
+/* Lit et jette les caracteres restes dans le clavier jusqu'a la fin de ligne.
+ * Sans cela, une saisie comme "abc" serait relue sans fin par scanf.
+ * c est un int (et non un char) pour pouvoir contenir la valeur speciale EOF. */
+void vider_buffer(void)
+{
+    int c;
+
+    do {
+        c = getchar();
+    } while (c != '\n' && c != EOF);
+}
+
+/* saisir_entier : demande un entier entre min et max, jusqu'a saisie correcte */
+int saisir_entier(const char *message, int min, int max)
+{
+    int valeur = 0;
+    int retour;
+    int correct;
+
+    do {
+        printf("%s", message);
+        /* scanf renvoie le nombre de valeurs lues : 1 si c'est un entier, 0 sinon.
+         * &valeur donne l'adresse de la variable pour que scanf puisse la remplir. */
+        retour = scanf("%d", &valeur);
+
+        /* EOF : il n'y a plus rien a lire, on arrete pour eviter une boucle infinie. */
+        if (retour == EOF) {
+            printf("\nEntree fermee, arret du programme.\n");
+            exit(0);
+        }
+        vider_buffer();
+
+        if (retour != 1 || valeur < min || valeur > max) {
+            printf("Erreur : vous devez entrer un nombre entre %d et %d.\n",
+                   min, max);
+            correct = 0;
+        } else {
+            correct = 1;
+        }
+    } while (correct == 0);
+
+    return valeur;
+}
+
+/* ========================================================================== */
+/*  3. CONTROLE DES REGLES DU SUDOKU (PARTIE 1)                                */
+/* ========================================================================== */
+
+/* Peut-on mettre "valeur" dans la case (ligne, colonne) ? Renvoie PLACEMENT_OK
+ * ou le type du premier conflit trouve. La case testee elle-meme est ignoree. */
+int verifierPlacement(int grille[TAILLE][TAILLE], int ligne, int colonne, int valeur)
+{
+    for (int j = 0; j < TAILLE; j++)
+        if (j != colonne && grille[ligne][j] == valeur)
+            return CONFLIT_LIGNE;
+
+    for (int i = 0; i < TAILLE; i++)
+        if (i != ligne && grille[i][colonne] == valeur)
+            return CONFLIT_COLONNE;
+
+    /* La division entiere trouve le coin du bloc 3x3. Exemple : ligne 7 donne
+     * (7 / 3) * 3 = 6, donc le bloc couvre les lignes 6, 7 et 8. */
+    int debutLigne   = (ligne / 3) * 3;
+    int debutColonne = (colonne / 3) * 3;
+    for (int i = debutLigne; i < debutLigne + 3; i++)
+        for (int j = debutColonne; j < debutColonne + 3; j++)
+            if ((i != ligne || j != colonne) && grille[i][j] == valeur)
+                return CONFLIT_BLOC;
+
+    return PLACEMENT_OK;
+}
+
+/* ========================================================================== */
+/*  4. GRILLE : affichage et remplissage (Grille2.0)                           */
+/* ========================================================================== */
+
+/* En C on ne peut pas ecrire destination = source pour un tableau :
+ * il faut copier les cases une par une. */
+void copierGrille(int source[TAILLE][TAILLE], int destination[TAILLE][TAILLE])
+{
+    for (int i = 0; i < TAILLE; i++)
+        for (int j = 0; j < TAILLE; j++)
+            destination[i][j] = source[i][j];
+}
+
+/* Melange un tableau (algorithme de Fisher-Yates) : en partant de la fin, on
+ * echange chaque element avec un element tire au hasard avant lui ou lui-meme.
+ * rand() % (i + 1) donne un nombre entre 0 et i. */
+static void melanger(int valeurs[], int nombre)
+{
+    for (int i = nombre - 1; i > 0; i--) {
+        int j = rand() % (i + 1);
+        int temporaire = valeurs[i];
+        valeurs[i] = valeurs[j];
+        valeurs[j] = temporaire;
+    }
+}
+
+/* Compte les solutions d'une grille : 0, 1, ou 2 (qui signifie "au moins 2").
+ * C'est une fonction recursive (elle s'appelle elle-meme) : on prend la premiere
+ * case vide, on essaie chaque chiffre autorise, et on compte la suite. */
+static int compterSolutions(int grille[TAILLE][TAILLE])
+{
+    for (int i = 0; i < TAILLE; i++) {
+        for (int j = 0; j < TAILLE; j++) {
+            if (grille[i][j] != 0)
+                continue;
+
+            int total = 0;
+            for (int chiffre = 1; chiffre <= TAILLE; chiffre++) {
+                if (verifierPlacement(grille, i, j, chiffre) != PLACEMENT_OK)
+                    continue;
+                /* On essaie le chiffre, on explore, puis on remet 0 : c'est le "retour arriere"
+                 * (backtracking). */
+                grille[i][j] = chiffre;
+                total += compterSolutions(grille);
+                grille[i][j] = 0;
+                if (total >= 2)
+                    return 2;
+            }
+            return total;
+        }
+    }
+    /* Aucune case vide trouvee : la grille est pleine, cela fait une solution. */
+    return 1;
+}
+
+/* Fabrique une grille de depart en effacant "casesAMasquer" cases de SOLUTION,
+ * tout en gardant une seule solution possible. */
+void preparerPartie(int depart[TAILLE][TAILLE], int casesAMasquer)
+{
+    /* Les 81 cases numerotees de 0 a 80 ; on les melange pour effacer au hasard. */
+    int positions[TAILLE * TAILLE];
+    for (int i = 0; i < TAILLE * TAILLE; i++)
+        positions[i] = i;
+
+    int masquees;
+    do {
+        memcpy(depart, SOLUTION, sizeof SOLUTION);
+        melanger(positions, TAILLE * TAILLE);
+        masquees = 0;
+        for (int k = 0; k < TAILLE * TAILLE && masquees < casesAMasquer; k++) {
+            /* Conversion du numero en coordonnees : / donne la ligne, % la colonne. */
+            int ligne = positions[k] / TAILLE;
+            int colonne = positions[k] % TAILLE;
+            depart[ligne][colonne] = 0;
+            /* Si la solution reste unique on garde la case vide, sinon on remet le chiffre. */
+            if (compterSolutions(depart) == 1)
+                masquees++;
+            else
+                depart[ligne][colonne] = SOLUTION[ligne][colonne];
+        }
+    /* Si on n'a pas pu effacer assez de cases, on recommence avec un autre melange. */
+    } while (masquees < casesAMasquer);
+}
+
+/* Dessine la grille. i % 3 == 0 et j % 3 == 0 placent les separations des blocs.
+ * Un 0 est affiche sous la forme d'un point. */
+void afficherGrille(int grille[TAILLE][TAILLE])
+{
+    printf("\n    1 2 3   4 5 6   7 8 9\n");
+    for (int i = 0; i < TAILLE; i++)
+    {
+        if (i % 3 == 0)
+            printf("  +-------+-------+-------+\n");
+
+        printf("%d ", i + 1);
+        for (int j = 0; j < TAILLE; j++)
+        {
+            if (j % 3 == 0)
+                printf("| ");
+
+            if (grille[i][j] == 0)
+                printf(". ");
+            else
+                printf("%d ", grille[i][j]);
+        }
+        printf("|\n");
+    }
+    printf("  +-------+-------+-------+\n\n");
+}
+
+/*
+ * remplirGrilleJoueur : saisit ligne, colonne, chiffre puis verifie :
+ *  - la case ne doit pas etre une case de depart ;
+ *  - le chiffre ne doit pas creer de conflit (ligne, colonne, bloc) ;
+ *  - le chiffre doit etre celui de la solution.
+ * Entrer 0 comme chiffre efface une case remplie par le joueur.
+ * Renvoie le message a afficher apres le coup.
+ */
+const char *remplirGrilleJoueur(int joueur[TAILLE][TAILLE], int grille[TAILLE][TAILLE])
+{
+    /* static : le texte continue d'exister apres la fin de la fonction, on peut
+     * donc renvoyer son adresse sans risque. */
+    static char message[100];
+
+    int ligne   = saisir_entier("Ligne (1-9) : ", 1, 9);
+    int colonne = saisir_entier("Colonne (1-9) : ", 1, 9);
+    int valeur  = saisir_entier("Chiffre (1-9, 0 pour effacer) : ", 0, 9);
+
+    /* -1 : on passe de la numerotation du joueur (1-9) a celle du C (0-8). */
+    if (grille[ligne - 1][colonne - 1] != 0)
+        return "Case deja remplie dans la grille de depart !";
+
+    if (valeur == 0)
+    {
+        joueur[ligne - 1][colonne - 1] = 0;
+        return "Case effacee.";
+    }
+
+    /* On verifie d'abord les regles, pour pouvoir expliquer l'erreur au joueur.
+     * snprintf ecrit dans une chaine sans depasser sa taille. */
+    int conflit = verifierPlacement(joueur, ligne - 1, colonne - 1, valeur);
+
+    if (conflit == CONFLIT_LIGNE)
+        snprintf(message, sizeof(message),
+                 "Impossible : le %d est deja dans la ligne %d !", valeur, ligne);
+    else if (conflit == CONFLIT_COLONNE)
+        snprintf(message, sizeof(message),
+                 "Impossible : le %d est deja dans la colonne %d !", valeur, colonne);
+    else if (conflit == CONFLIT_BLOC)
+        snprintf(message, sizeof(message),
+                 "Impossible : le %d est deja dans ce bloc 3x3 !", valeur);
+    else if (valeur != SOLUTION[ligne - 1][colonne - 1])
+        return "Erreur : ce chiffre ne correspond pas a la solution de cette case.";
+    else
+    {
+        joueur[ligne - 1][colonne - 1] = valeur;
+        return "Chiffre ajoute !";
+    }
+
+    return message;
+}
+
+/* ========================================================================== */
+/*  5. VERIFICATION DE FIN DE PARTIE                                           */
+/* ========================================================================== */
+
+/* Renvoie 0 des qu'une case est vide, 1 si toute la grille est remplie. */
+int grilleComplete(int joueur[TAILLE][TAILLE])
+{
+    for (int i = 0; i < TAILLE; i++)
+        for (int j = 0; j < TAILLE; j++)
+            if (joueur[i][j] == 0)
+                return 0;
+    return 1;
+}
+
+/* ========================================================================== */
+/*  SAUVEGARDE ET CHARGEMENT                                                  */
+/* ========================================================================== */
+
+/* SAUVEGARDE : ecrit une grille dans le fichier f, un point pour une case vide. */
+static void ecrireGrille(FILE *f, int grille[TAILLE][TAILLE])
+{
+    for (int i = 0; i < TAILLE; i++) {
+        for (int j = 0; j < TAILLE; j++) {
+            if (grille[i][j] == 0)
+                fprintf(f, ". ");
+            else
+                fprintf(f, "%d ", grille[i][j]);
+        }
+        fprintf(f, "\n");
+    }
+}
+
+/* Enregistre le niveau et les deux grilles. Le mode "w" ecrase l'ancien fichier.
+ * Renvoie 1 si tout s'est bien passe, 0 sinon. */
+int sauvegarder(int grille[TAILLE][TAILLE], int joueur[TAILLE][TAILLE], int niveau)
+{
+    FILE *f = fopen(FICHIER_SAUVEGARDE, "w");
+    if (f == NULL) {
+        return 0;
+    }
+
+    fprintf(f, "========== SUDOKU ==========\n");
+    fprintf(f, "Niveau : %s\n", niveau == 1 ? "Facile" : "Moyen");
+    fprintf(f, "\n===== GRILLE INITIALE =====\n");
+    ecrireGrille(f, grille);
+    fprintf(f, "\n===== GRILLE DU JOUEUR =====\n");
+    ecrireGrille(f, joueur);
+    fprintf(f, "\n===================================\n");
+
+    return fclose(f) == 0;
+}
+
+/* Avance jusqu'au titre demande puis lit les 81 cases. Renvoie 1 si reussi. */
+/* fgets lit ligne par ligne, strstr cherche le titre dans la ligne lue.
+ * " %c" : l'espace fait ignorer les blancs et retours a la ligne.
+ * Une case n'est acceptee que si elle est vide ou conforme a SOLUTION. */
+static int lireGrille(FILE *f, const char *titre, int grille[TAILLE][TAILLE])
+{
+    char texte[100];
+
+    do {
+        if (fgets(texte, sizeof texte, f) == NULL)
+            return 0;
+    } while (strstr(texte, titre) == NULL);
+
+    for (int i = 0; i < TAILLE; i++) {
+        for (int j = 0; j < TAILLE; j++) {
+            char c;
+            if (fscanf(f, " %c", &c) != 1)
+                return 0;
+            if (c == '.')
+                grille[i][j] = 0;
+            else if (c == '0' + SOLUTION[i][j])
+                grille[i][j] = SOLUTION[i][j];
+            else
+                return 0;   /* fichier abime ou modifie */
+        }
+    }
+    return 1;
+}
+
+/* Relit la sauvegarde. niveau est un pointeur (int *) : ecrire dans *niveau
+ * modifie la variable de la fonction appelante. */
+int charger(int grille[TAILLE][TAILLE], int joueur[TAILLE][TAILLE], int *niveau)
+{
+    FILE *f = fopen(FICHIER_SAUVEGARDE, "r");
+    if (f == NULL)
+        return 0;
+
+    char texte[100];
+    *niveau = 0;
+    while (*niveau == 0 && fgets(texte, sizeof texte, f) != NULL) {
+        if (strstr(texte, "Facile") != NULL)
+            *niveau = 1;
+        else if (strstr(texte, "Moyen") != NULL)
+            *niveau = 2;
+    }
+
+    /* && s'arrete au premier echec : on ne lit la suite que si tout va bien. */
+    int ok = *niveau != 0
+             && lireGrille(f, "GRILLE INITIALE", grille)
+             && lireGrille(f, "GRILLE DU JOUEUR", joueur);
+    fclose(f);
+    return ok;
+}
+
+/* ========================================================================== */
+/*  6. PARTIE                                                                  */
+/* ========================================================================== */
+
+/*
+ * afficherMenuFinPartie : menu propose quand le joueur veut quitter la partie.
+ * Renvoie 1 (enregistrer), 2 (abandonner) ou 3 (reprendre).
+ */
+/* MENUS : chaque fonction affiche une page et renvoie le choix du joueur. */
+int afficherMenuFinPartie(void)
+{
+    effacerEcran();
+    printf("\n               +--------------------------------+\n");
+    printf("               |       QUITTER LA PARTIE        |\n");
+    printf("               +--------------------------------+\n");
+    printf("               |                                |\n");
+    printf("               |    [ 01 ]  ENREGISTRER         |\n");
+    printf("               |                                |\n");
+    printf("               |    [ 02 ]  ABANDONNER          |\n");
+    printf("               |                                |\n");
+    printf("               |    [ 03 ]  REPRENDRE           |\n");
+    printf("               |                                |\n");
+    printf("               +--------------------------------+\n\n");
+
+    return saisir_entier("Entrez votre choix (1-3) : ", 1, 3);
+}
+
+/*
+ * jouerPartie : boucle d'une partie.
+ *   grille : grille de depart (cases non modifiables)
+ *   joueur : grille du joueur (deja initialisee par l'appelant)
+ * A chaque tour, le joueur choisit de placer un chiffre ou de quitter.
+ * La fonction se termine quand la grille est resolue, enregistree
+ * ou abandonnee : on revient alors au menu principal.
+ */
+void jouerPartie(int grille[TAILLE][TAILLE], int joueur[TAILLE][TAILLE], int niveau)
+{
+    const char *message = "";
+    int action;
+    int choixFin;
+
+    while (1)
+    {
+        effacerEcran();
+        printf("================ PARTIE EN COURS ================\n");
+        afficherGrille(joueur);
+
+        if (message[0] != '\0')
+            printf("%s\n\n", message);
+
+        printf("[ 1 ] Placer un chiffre\n");
+        printf("[ 2 ] Quitter la partie\n\n");
+        action = saisir_entier("Votre choix (1-2) : ", 1, 2);
+
+        if (action == 1)
+        {
+            message = remplirGrilleJoueur(joueur, grille);
+
+            /* Les saisies etant controlees, une grille pleine est forcement juste */
+            if (grilleComplete(joueur))
+            {
+                effacerEcran();
+                printf("================ PARTIE TERMINEE ================\n");
+                afficherGrille(joueur);
+                printf("BRAVO ! Vous avez resolu le Sudoku !\n");
+                attendreEntree();
+                return;
+            }
+        }
+        else
+        {
+            choixFin = afficherMenuFinPartie();
+
+            if (choixFin == 1)          /* Enregistrer puis quitter */
+            {
+                if (sauvegarder(grille, joueur, niveau))
+                {
+                    effacerEcran();
+                    printf("Partie enregistree. Retour au menu principal.\n");
+                    attendreEntree();
+                    return;
+                }
+                message = "Erreur : impossible d'enregistrer la partie !";
+            }
+            else if (choixFin == 2)     /* Abandonner sans enregistrer */
+            {
+                effacerEcran();
+                printf("Partie abandonnee. Retour au menu principal.\n");
+                attendreEntree();
+                return;
+            }
+            else                        /* Reprendre la partie */
+            {
+                message = "Reprise de la partie.";
+            }
+        }
+    }
+}
+
+/* ========================================================================== */
+/*  7. MENUS (menu_final.txt) - chaque menu est une page                       */
+/* ========================================================================== */
+
+int afficherMenu(void)
+{
+    effacerEcran();
+    printf("+================================================================+\n");
+    printf("|                                                                |\n");
+    printf("|     #####   ##   ##  ######   ######  ##   ##  ##   ##         |\n");
+    printf("|    ##       ##   ##  ##   ## ##    ## ##  ##   ##   ##         |\n");
+    printf("|     #####   ##   ##  ##   ## ##    ## #####    ##   ##         |\n");
+    printf("|         ##  ##   ##  ##   ## ##    ## ##  ##   ##   ##         |\n");
+    printf("|     #####    #####   ######   ######  ##   ##   #####          |\n");
+    printf("|                                                                |\n");
+    printf("|                  T H E   M I N D   G A M E                     |\n");
+    printf("+================================================================+\n");
+    printf("|                                                                |\n");
+    printf("|                    BIENVENUE, PLAYER                           |\n");
+    printf("|                                                                |\n");
+    printf("|               +--------------------------------+               |\n");
+    printf("|               |         MENU  PRINCIPAL        |               |\n");
+    printf("|               +--------------------------------+               |\n");
+    printf("|               |                                |               |\n");
+    printf("|               |    [ 01 ]  NOUVELLE PARTIE     |               |\n");
+    printf("|               |                                |               |\n");
+    printf("|               |    [ 02 ]  CHARGER LE JEU      |               |\n");
+    printf("|               |                                |               |\n");
+    printf("|               |    [ 03 ]  COMMENT JOUER       |               |\n");
+    printf("|               |                                |               |\n");
+    printf("|               |    [ 04 ]  SORTIE              |               |\n");
+    printf("|               |                                |               |\n");
+    printf("|               +--------------------------------+               |\n");
+    printf("|                                                                |\n");
+    printf("+================================================================+\n");
+    printf("|                                                                |\n");
+    printf("|          LOGIQUE  -  STRATEGIE  -  CONCENTRATION               |\n");
+    printf("|                    EILCO  |  2026-2027                         |\n");
+    printf("+================================================================+\n");
+
+    return saisir_entier("Entrez votre choix (1-4) : ", 1, 4);
+}
+
+int afficherSousMenu(void)
+{
+    effacerEcran();
+    printf("\n               +--------------------------------+\n");
+    printf("               |         NIVEAU DE JEU          |\n");
+    printf("               +--------------------------------+\n");
+    printf("               |                                |\n");
+    printf("               |    [ 01 ]  FACILE              |\n");
+    printf("               |                                |\n");
+    printf("               |    [ 02 ]  MOYEN               |\n");
+    printf("               |                                |\n");
+    printf("               |    [ 03 ]  RETOUR              |\n");
+    printf("               |                                |\n");
+    printf("               +--------------------------------+\n\n");
+
+    return saisir_entier("Entrez votre choix (1-3) : ", 1, 3);
+}
+
+void afficherRegles(void)
+{
+    effacerEcran();
+    printf("===== COMMENT JOUER AU SUDOKU =====\n\n");
+    printf("1. Chaque ligne doit contenir les chiffres de 1 a 9.\n");
+    printf("2. Chaque colonne doit contenir les chiffres de 1 a 9.\n");
+    printf("3. Chaque bloc de 3x3 doit contenir les chiffres de 1 a 9.\n");
+    printf("4. Pour jouer : indiquez la ligne, la colonne puis le chiffre.\n");
+    printf("   Un chiffre deja present dans la ligne, la colonne ou le bloc\n");
+    printf("   est refuse. Seul le chiffre de la solution est accepte.\n");
+    printf("   Le chiffre 0 efface une case que vous avez remplie.\n");
+    attendreEntree();
+}
+
+/* ========================================================================== */
+/*  8. NAVIGATION ET PROGRAMME PRINCIPAL                                       */
+/* ========================================================================== */
+
+/* Le chef d'orchestre : affiche le menu principal en boucle et lance l'action
+ * choisie, jusqu'a ce que le joueur choisisse 4 (sortie). */
+void gererNavigation(void)
+{
+    int choix;
+    int niveau;
+    int grille[TAILLE][TAILLE];
+    int joueur[TAILLE][TAILLE];
+
+    do
+    {
+        choix = afficherMenu();
+
+        /* switch execute le "case" correspondant ; break empeche de passer au suivant. */
+        switch (choix)
+        {
+            case 1:
+                niveau = afficherSousMenu();
+                if (niveau == 1 || niveau == 2) {
+                    preparerPartie(grille, niveau == 1 ? CASES_VIDES_FACILE
+                                                       : CASES_VIDES_MOYEN);
+                    copierGrille(grille, joueur);
+                    jouerPartie(grille, joueur, niveau);
+                }
+                break;
+
+            case 2:
+                if (charger(grille, joueur, &niveau) && !grilleComplete(joueur))
+                    jouerPartie(grille, joueur, niveau);
+                else {
+                    effacerEcran();
+                    printf("Aucune sauvegarde valide trouvee.\n");
+                    attendreEntree();
+                }
+                break;
+
+            case 3:
+                afficherRegles();
+                break;
+
+            case 4:
+                effacerEcran();
+                printf("Merci d'avoir joue au Sudoku !\n");
+                printf("A bientot !\n");
+                break;
+        }
+    } while (choix != 4);
+}
+
+/* Point de depart du programme. srand initialise le hasard avec l'heure, pour
+ * obtenir des grilles differentes a chaque lancement. */
+int main(void)
+{
+    srand((unsigned int)time(NULL));
+    gererNavigation();
+    return 0;
+}
